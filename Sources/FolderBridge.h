@@ -25,6 +25,10 @@ NS_ASSUME_NONNULL_BEGIN
                      error:(NSError * _Nullable * _Nullable)error;
 
 - (BOOL)restorePackID:(NSString *)packID error:(NSError * _Nullable * _Nullable)error;
+- (nullable NSDictionary<NSString *, NSArray<NSURL *> *> *)prepareExportGroupsForZipAtPath:(NSString *)zipPath
+                                                                                  packID:(NSString *)packID
+                                                                               exportDir:(NSString * _Nullable * _Nullable)exportDirOut
+                                                                                   error:(NSError * _Nullable * _Nullable)error;
 
 - (NSArray<NSString *> *)appliedPackIDs;
 - (NSArray<NSDictionary<NSString *, id> *> *)appliedHistory;

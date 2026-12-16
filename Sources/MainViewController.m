@@ -6,7 +6,8 @@
 typedef NS_ENUM(NSInteger, PickerKind) {
     PickerKindTargetFolder = 1,
     PickerKindLocalZip = 2,
-    PickerKindLocalSkinsFolder = 3
+    PickerKindLocalSkinsFolder = 3,
+    PickerKindExportFiles = 4
 };
 
 @interface MainViewController () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate, UIDocumentPickerDelegate, NSURLSessionDownloadDelegate>
@@ -44,6 +45,11 @@ typedef NS_ENUM(NSInteger, PickerKind) {
 
 @property (nonatomic, strong, nullable) NSURLSession *downloadSession;
 @property (nonatomic, strong, nullable) SkinPackItem *downloadingPack;
+@property (nonatomic, assign) BOOL pendingExportOnly;
+@property (nonatomic, strong, nullable) NSDictionary<NSString *, NSArray<NSURL *> *> *lastExportGroups;
+@property (nonatomic, copy, nullable) NSString *lastExportDisplayName;
+@property (nonatomic, copy, nullable) NSString *lastExportSelectedDir;
+@property (nonatomic, strong) NSMutableSet<NSString *> *exportedGroupDirs;
 
 @end
 
@@ -217,28 +223,28 @@ typedef NS_ENUM(NSInteger, PickerKind) {
     [self.restoreButton addTarget:self action:@selector(onRestoreTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.bottomDock addSubview:self.restoreButton];
 
-    [NSLayoutConstraint activateConstraints:@[
-        [self.titleLabel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
-        [self.titleLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+    NSMutableArray<NSLayoutConstraint *> *constraints = [@[
+        [self.titleLabel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [self.titleLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
 
         [self.refreshButton.centerYAnchor constraintEqualToAnchor:self.titleLabel.centerYAnchor],
-        [self.refreshButton.trailingAnchor constraintEqualToAnchor:self.cacheButton.leadingAnchor constant:-8],
+        [self.refreshButton.trailingAnchor constraintEqualToAnchor:self.cacheButton.leadingAnchor constant:-6],
         [self.cacheButton.centerYAnchor constraintEqualToAnchor:self.titleLabel.centerYAnchor],
-        [self.cacheButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [self.cacheButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
 
-        [self.pickFolderButton.topAnchor constraintEqualToAnchor:self.titleLabel.bottomAnchor constant:10],
-        [self.pickFolderButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [self.pickFolderButton.topAnchor constraintEqualToAnchor:self.titleLabel.bottomAnchor constant:8],
+        [self.pickFolderButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
         [self.localZipButton.centerYAnchor constraintEqualToAnchor:self.pickFolderButton.centerYAnchor],
         [self.localZipButton.leadingAnchor constraintEqualToAnchor:self.pickFolderButton.trailingAnchor constant:8],
 
         [self.folderStatusLabel.centerYAnchor constraintEqualToAnchor:self.pickFolderButton.centerYAnchor],
-        [self.folderStatusLabel.leadingAnchor constraintEqualToAnchor:self.localZipButton.trailingAnchor constant:10],
-        [self.folderStatusLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [self.folderStatusLabel.leadingAnchor constraintEqualToAnchor:self.localZipButton.trailingAnchor constant:8],
+        [self.folderStatusLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
 
-        [self.categoryScroll.topAnchor constraintEqualToAnchor:self.pickFolderButton.bottomAnchor constant:12],
-        [self.categoryScroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [self.categoryScroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
-        [self.categoryScroll.heightAnchor constraintEqualToConstant:34],
+        [self.categoryScroll.topAnchor constraintEqualToAnchor:self.pickFolderButton.bottomAnchor constant:8],
+        [self.categoryScroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
+        [self.categoryScroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
+        [self.categoryScroll.heightAnchor constraintEqualToConstant:32],
 
         [catStack.topAnchor constraintEqualToAnchor:self.categoryScroll.topAnchor],
         [catStack.bottomAnchor constraintEqualToAnchor:self.categoryScroll.bottomAnchor],
@@ -246,48 +252,50 @@ typedef NS_ENUM(NSInteger, PickerKind) {
         [catStack.trailingAnchor constraintEqualToAnchor:self.categoryScroll.trailingAnchor],
         [catStack.heightAnchor constraintEqualToAnchor:self.categoryScroll.heightAnchor],
 
-        [self.searchField.topAnchor constraintEqualToAnchor:self.categoryScroll.bottomAnchor constant:10],
-        [self.searchField.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [self.searchField.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
-        [self.searchField.heightAnchor constraintEqualToConstant:38],
+        [self.searchField.topAnchor constraintEqualToAnchor:self.categoryScroll.bottomAnchor constant:8],
+        [self.searchField.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
+        [self.searchField.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
+        [self.searchField.heightAnchor constraintEqualToConstant:34],
 
-        [self.tableView.topAnchor constraintEqualToAnchor:self.searchField.bottomAnchor constant:10],
-        [self.tableView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [self.tableView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
-        [self.tableView.bottomAnchor constraintEqualToAnchor:self.bottomDock.topAnchor constant:-10],
+        [self.tableView.topAnchor constraintEqualToAnchor:self.searchField.bottomAnchor constant:8],
+        [self.tableView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
+        [self.tableView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
+        [self.tableView.bottomAnchor constraintEqualToAnchor:self.bottomDock.topAnchor constant:-8],
 
-        [self.bottomDock.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [self.bottomDock.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
-        [self.bottomDock.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-10],
+        [self.bottomDock.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
+        [self.bottomDock.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
+        [self.bottomDock.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8],
 
-        [self.selectedPreviewView.topAnchor constraintEqualToAnchor:self.bottomDock.topAnchor constant:12],
-        [self.selectedPreviewView.leadingAnchor constraintEqualToAnchor:self.bottomDock.leadingAnchor constant:12],
-        [self.selectedPreviewView.widthAnchor constraintEqualToConstant:52],
-        [self.selectedPreviewView.heightAnchor constraintEqualToConstant:52],
+        [self.selectedPreviewView.topAnchor constraintEqualToAnchor:self.bottomDock.topAnchor constant:10],
+        [self.selectedPreviewView.leadingAnchor constraintEqualToAnchor:self.bottomDock.leadingAnchor constant:10],
+        [self.selectedPreviewView.widthAnchor constraintEqualToConstant:46],
+        [self.selectedPreviewView.heightAnchor constraintEqualToConstant:46],
 
-        [self.selectedTitleLabel.topAnchor constraintEqualToAnchor:self.selectedPreviewView.topAnchor constant:2],
-        [self.selectedTitleLabel.leadingAnchor constraintEqualToAnchor:self.selectedPreviewView.trailingAnchor constant:12],
-        [self.selectedTitleLabel.trailingAnchor constraintEqualToAnchor:self.bottomDock.trailingAnchor constant:-12],
+        [self.selectedTitleLabel.topAnchor constraintEqualToAnchor:self.selectedPreviewView.topAnchor constant:1],
+        [self.selectedTitleLabel.leadingAnchor constraintEqualToAnchor:self.selectedPreviewView.trailingAnchor constant:10],
+        [self.selectedTitleLabel.trailingAnchor constraintEqualToAnchor:self.bottomDock.trailingAnchor constant:-10],
 
-        [self.statusLabel.topAnchor constraintEqualToAnchor:self.selectedTitleLabel.bottomAnchor constant:4],
+        [self.statusLabel.topAnchor constraintEqualToAnchor:self.selectedTitleLabel.bottomAnchor constant:3],
         [self.statusLabel.leadingAnchor constraintEqualToAnchor:self.selectedTitleLabel.leadingAnchor],
         [self.statusLabel.trailingAnchor constraintEqualToAnchor:self.selectedTitleLabel.trailingAnchor],
 
-        [self.progressView.topAnchor constraintEqualToAnchor:self.statusLabel.bottomAnchor constant:6],
+        [self.progressView.topAnchor constraintEqualToAnchor:self.statusLabel.bottomAnchor constant:5],
         [self.progressView.leadingAnchor constraintEqualToAnchor:self.selectedTitleLabel.leadingAnchor],
         [self.progressView.trailingAnchor constraintEqualToAnchor:self.selectedTitleLabel.trailingAnchor],
 
-        [self.applyButton.topAnchor constraintEqualToAnchor:self.selectedPreviewView.bottomAnchor constant:12],
-        [self.applyButton.leadingAnchor constraintEqualToAnchor:self.bottomDock.leadingAnchor constant:12],
-        [self.applyButton.bottomAnchor constraintEqualToAnchor:self.bottomDock.bottomAnchor constant:-12],
-        [self.applyButton.heightAnchor constraintEqualToConstant:40],
+        [self.applyButton.topAnchor constraintEqualToAnchor:self.selectedPreviewView.bottomAnchor constant:10],
+        [self.applyButton.leadingAnchor constraintEqualToAnchor:self.bottomDock.leadingAnchor constant:10],
+        [self.applyButton.bottomAnchor constraintEqualToAnchor:self.bottomDock.bottomAnchor constant:-10],
+        [self.applyButton.heightAnchor constraintEqualToConstant:36],
 
         [self.restoreButton.topAnchor constraintEqualToAnchor:self.applyButton.topAnchor],
         [self.restoreButton.leadingAnchor constraintEqualToAnchor:self.applyButton.trailingAnchor constant:10],
-        [self.restoreButton.trailingAnchor constraintEqualToAnchor:self.bottomDock.trailingAnchor constant:-12],
+        [self.restoreButton.trailingAnchor constraintEqualToAnchor:self.bottomDock.trailingAnchor constant:-10],
         [self.restoreButton.bottomAnchor constraintEqualToAnchor:self.applyButton.bottomAnchor],
         [self.restoreButton.widthAnchor constraintEqualToAnchor:self.applyButton.widthAnchor]
-    ]];
+    ] mutableCopy];
+
+    [NSLayoutConstraint activateConstraints:constraints];
 
     [self updateCategoryStyles];
 }
@@ -441,10 +449,6 @@ typedef NS_ENUM(NSInteger, PickerKind) {
 
 - (void)onLocalZipTapped {
     if (self.isBusy) return;
-    if (![[FolderBridge shared] hasTargetFolderAccess]) {
-        [self showAlertTitle:@"Pick Folder First" message:@"Tap 'Pick Folder' and select On My iPhone -> Mobile Legends -> Documents -> dragon2017 -> assets first."];
-        return;
-    }
     self.activePickerKind = PickerKindLocalZip;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeZIP] asCopy:YES];
     picker.delegate = self;
@@ -489,31 +493,52 @@ typedef NS_ENUM(NSInteger, PickerKind) {
 
 - (void)onApplyTapped {
     if (self.isBusy) return;
-    if (![[FolderBridge shared] hasTargetFolderAccess]) {
-        [self showAlertTitle:@"No Folder Linked" message:@"Tap 'Pick Folder' and select your Mobile Legends documents/assets folder."];
-        return;
-    }
     if (!self.selectedPack) {
         [self showAlertTitle:@"Select a Pack" message:@"Choose a skin pack from the list or use 'Local ZIP'."];
         return;
     }
+    if (![[FolderBridge shared] hasTargetFolderAccess]) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Target Folder Not Linked"
+                                                                    message:@"You can still unpack this skin to ReadyToApply and export its files per subfolder into Mobile Legends/Documents/dragon2017/assets."
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Prepare & Export" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            [self startPackFlowExportOnly:YES];
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Pick Folder" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            [self onPickFolderTapped];
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    [self startPackFlowExportOnly:NO];
+}
 
+- (void)startPackFlowExportOnly:(BOOL)exportOnly {
     NSURL *url = [NSURL URLWithString:self.selectedPack.zipURL];
     if (!url) return;
 
     if (url.isFileURL) {
-        [self applyLocalZipAtPath:url.path packID:self.selectedPack.packID displayName:self.selectedPack.displayName];
+        if (exportOnly) {
+            [self exportLocalZipAtPath:url.path packID:self.selectedPack.packID displayName:self.selectedPack.displayName];
+        } else {
+            [self applyLocalZipAtPath:url.path packID:self.selectedPack.packID displayName:self.selectedPack.displayName];
+        }
         return;
     }
 
-    // Check if already cached in staging
     NSString *cachedZip = [[[FolderBridge shared] stagingDirectoryPath] stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.zip", self.selectedPack.packID]];
     if ([[NSFileManager defaultManager] fileExistsAtPath:cachedZip]) {
-        [self applyLocalZipAtPath:cachedZip packID:self.selectedPack.packID displayName:self.selectedPack.displayName];
+        if (exportOnly) {
+            [self exportLocalZipAtPath:cachedZip packID:self.selectedPack.packID displayName:self.selectedPack.displayName];
+        } else {
+            [self applyLocalZipAtPath:cachedZip packID:self.selectedPack.packID displayName:self.selectedPack.displayName];
+        }
         return;
     }
 
     self.isBusy = YES;
+    self.pendingExportOnly = exportOnly;
     self.downloadingPack = self.selectedPack;
     [self setStatus:[NSString stringWithFormat:@"Downloading %@...", self.selectedPack.displayName] progress:0.05f];
     NSURLSessionDownloadTask *task = [self.downloadSession downloadTaskWithURL:url];
@@ -577,6 +602,56 @@ typedef NS_ENUM(NSInteger, PickerKind) {
     });
 }
 
+- (void)exportLocalZipAtPath:(NSString *)zipPath packID:(NSString *)packID displayName:(NSString *)displayName {
+    self.isBusy = YES;
+    [self setStatus:[NSString stringWithFormat:@"Preparing %@...", displayName] progress:0.6f];
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSError *err = nil;
+        NSString *exportDir = nil;
+        NSDictionary<NSString *, NSArray<NSURL *> *> *groups = [[FolderBridge shared] prepareExportGroupsForZipAtPath:zipPath packID:packID exportDir:&exportDir error:&err];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.isBusy = NO;
+            if (!groups || groups.count == 0) {
+                [self setStatus:[NSString stringWithFormat:@"Prepare failed: %@", err.localizedDescription ?: @"empty"] progress:0.0f];
+                return;
+            }
+            [self setStatus:[NSString stringWithFormat:@"Prepared ReadyToApply/%@/assets", packID] progress:1.0f];
+            self.lastExportGroups = groups;
+            self.lastExportDisplayName = displayName;
+            self.exportedGroupDirs = [NSMutableSet set];
+            [self presentExportGroups:groups displayName:displayName];
+        });
+    });
+}
+
+- (void)presentExportGroups:(NSDictionary<NSString *, NSArray<NSURL *> *> *)groups displayName:(NSString *)displayName {
+    NSArray<NSString *> *sortedKeys = [groups.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Export: %@", displayName]
+                                                                   message:@"Saved under Files -> On My iPhone -> ML Skin Manager -> ReadyToApply. Tap a folder below to save its files directly into Mobile Legends/Documents/dragon2017/assets/<folder> without overwriting other heroes:"
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *relDir in sortedKeys) {
+        NSArray<NSURL *> *urls = groups[relDir];
+        BOOL done = [self.exportedGroupDirs containsObject:relDir];
+        NSString *label = [NSString stringWithFormat:@"%@%@ (%lu files)", done ? @"✓ " : @"", relDir, (unsigned long)urls.count];
+        [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            self.activePickerKind = PickerKindExportFiles;
+            self.lastExportSelectedDir = relDir;
+            UIDocumentPickerViewController *exp = [[UIDocumentPickerViewController alloc] initForExportingURLs:urls asCopy:YES];
+            exp.delegate = self;
+            [self presentViewController:exp animated:YES completion:nil];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:^(UIAlertAction * _Nonnull action) {
+        self.lastExportGroups = nil;
+        self.lastExportDisplayName = nil;
+        self.lastExportSelectedDir = nil;
+    }]];
+    sheet.popoverPresentationController.sourceView = self.applyButton;
+    sheet.popoverPresentationController.sourceRect = self.applyButton.bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
 - (void)promptCatalogRepoChange {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Catalog GitHub Repo"
                                                                 message:@"Enter owner/repo with a GitHub Release containing .zip skin packs (or leave empty for default):"
@@ -601,6 +676,12 @@ typedef NS_ENUM(NSInteger, PickerKind) {
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
     if (self.activePickerKind == PickerKindTargetFolder) {
         [self setStatus:@"Folder picker cancelled (open inside target folder, then tap Open)" progress:0.0f];
+    } else if (self.activePickerKind == PickerKindExportFiles && self.lastExportGroups) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (self.lastExportGroups) {
+                [self presentExportGroups:self.lastExportGroups displayName:self.lastExportDisplayName ?: @"Pack"];
+            }
+        });
     }
 }
 
@@ -633,7 +714,11 @@ typedef NS_ENUM(NSInteger, PickerKind) {
     } else if (self.activePickerKind == PickerKindLocalZip) {
         NSString *fname = picked.lastPathComponent;
         NSString *packID = [fname stringByDeletingPathExtension];
-        [self applyLocalZipAtPath:picked.path packID:packID displayName:packID];
+        if ([[FolderBridge shared] hasTargetFolderAccess]) {
+            [self applyLocalZipAtPath:picked.path packID:packID displayName:packID];
+        } else {
+            [self exportLocalZipAtPath:picked.path packID:packID displayName:packID];
+        }
     } else if (self.activePickerKind == PickerKindLocalSkinsFolder) {
         NSError *err = nil;
         if ([[FolderBridge shared] saveLocalSkinsFolderURL:picked error:&err]) {
@@ -642,6 +727,20 @@ typedef NS_ENUM(NSInteger, PickerKind) {
         } else {
             NSString *msg = err.localizedDescription ?: @"Could not open local skins folder.";
             [self setStatus:[NSString stringWithFormat:@"Local folder failed: %@", msg] progress:0.0f];
+        }
+    } else if (self.activePickerKind == PickerKindExportFiles) {
+        if (self.lastExportSelectedDir) {
+            [self.exportedGroupDirs addObject:self.lastExportSelectedDir];
+            [self setStatus:[NSString stringWithFormat:@"Exported %@", self.lastExportSelectedDir] progress:1.0f];
+        } else {
+            [self setStatus:@"Files exported to chosen destination" progress:1.0f];
+        }
+        if (self.lastExportGroups) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (self.lastExportGroups) {
+                    [self presentExportGroups:self.lastExportGroups displayName:self.lastExportDisplayName ?: @"Pack"];
+                }
+            });
         }
     }
 }
@@ -682,7 +781,12 @@ didFinishDownloadingToURL:(NSURL *)location {
     }
 
     self.downloadingPack = nil;
-    [self applyLocalZipAtPath:destZip packID:pack.packID displayName:pack.displayName];
+    if (self.pendingExportOnly) {
+        self.pendingExportOnly = NO;
+        [self exportLocalZipAtPath:destZip packID:pack.packID displayName:pack.displayName];
+    } else {
+        [self applyLocalZipAtPath:destZip packID:pack.packID displayName:pack.displayName];
+    }
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {

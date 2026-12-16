@@ -130,7 +130,7 @@ static NSString * const kCatalogRepoKey = @"MLSkinManager.CatalogRepoSlug";
         NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
         NSString *rel = nil;
         while ((rel = [en nextObject])) {
-            if ([rel containsString:@"__MACOSX"] || [rel hasPrefix:@"Backups/"]) continue;
+            if ([rel containsString:@"__MACOSX"] || [rel hasPrefix:@"Backups/"] || [rel hasPrefix:@"ReadyToApply/"]) continue;
             NSString *fullPath = [root stringByAppendingPathComponent:rel];
             BOOL isDir = NO;
             if (![fm fileExistsAtPath:fullPath isDirectory:&isDir] || isDir) continue;

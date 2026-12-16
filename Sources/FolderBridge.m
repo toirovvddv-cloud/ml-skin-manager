@@ -363,6 +363,44 @@ static NSString * const kAppliedHistoryKey = @"MLSkinManager.AppliedHistory";
     return YES;
 }
 
+- (nullable NSDictionary<NSString *, NSArray<NSURL *> *> *)prepareExportGroupsForZipAtPath:(NSString *)zipPath
+                                                                                  packID:(NSString *)packID
+                                                                               exportDir:(NSString * _Nullable * _Nullable)exportDirOut
+                                                                                   error:(NSError * _Nullable * _Nullable)error {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *safeName = [[self backupDirectoryForPackID:packID] lastPathComponent];
+    NSString *packRoot = [[docs stringByAppendingPathComponent:@"ReadyToApply"] stringByAppendingPathComponent:safeName];
+    NSString *exportAssetsDir = [packRoot stringByAppendingPathComponent:@"assets"];
+    NSString *tmpBackup = [[self stagingDirectoryPath] stringByAppendingPathComponent:@"_export_tmp_bak"];
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:packRoot error:nil];
+    [fm removeItemAtPath:tmpBackup error:nil];
+
+    ZipExtractionResult *res = [ZipExtractor extractZipAtPath:zipPath
+                                                  toDirectory:exportAssetsDir
+                                              backupDirectory:tmpBackup
+                                                        error:error];
+    [fm removeItemAtPath:tmpBackup error:nil];
+    if (!res) return nil;
+
+    NSMutableDictionary<NSString *, NSMutableArray<NSURL *> *> *groups = [NSMutableDictionary dictionary];
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:exportAssetsDir];
+    NSString *rel = nil;
+    while ((rel = [en nextObject])) {
+        NSString *full = [exportAssetsDir stringByAppendingPathComponent:rel];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) continue;
+        NSString *parentRel = [rel stringByDeletingLastPathComponent];
+        if (parentRel.length == 0) parentRel = @"(assets root)";
+        if (!groups[parentRel]) groups[parentRel] = [NSMutableArray array];
+        [groups[parentRel] addObject:[NSURL fileURLWithPath:full]];
+    }
+
+    if (exportDirOut) *exportDirOut = exportAssetsDir;
+    return [groups copy];
+}
+
 - (NSArray<NSString *> *)appliedPackIDs {
     NSArray *arr = [[NSUserDefaults standardUserDefaults] arrayForKey:kAppliedPacksKey];
     return [arr isKindOfClass:[NSArray class]] ? arr : @[];
