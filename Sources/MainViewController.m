@@ -483,7 +483,7 @@ typedef NS_ENUM(NSInteger, PickerKind) {
     self.isBusy = YES;
     [self setStatus:[NSString stringWithFormat:@"Restoring %@...", displayName ?: packID] progress:0.5f];
 
-    dispatch_async(dispatch_get_global_queue(QOS_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *err = nil;
         BOOL ok = [[FolderBridge shared] restorePackID:packID error:&err];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -504,7 +504,7 @@ typedef NS_ENUM(NSInteger, PickerKind) {
     self.isBusy = YES;
     [self setStatus:[NSString stringWithFormat:@"Extracting %@...", displayName] progress:0.8f];
 
-    dispatch_async(dispatch_get_global_queue(QOS_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *err = nil;
         NSUInteger count = 0;
         BOOL ok = [[FolderBridge shared] applyZipFileAtPath:zipPath forPackID:packID filesApplied:&count error:&err];
