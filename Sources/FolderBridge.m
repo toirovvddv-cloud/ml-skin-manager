@@ -2,12 +2,16 @@
 #import "ZipExtractor.h"
 
 static NSString * const kBookmarkKey = @"MLSkinManager.TargetFolderBookmark";
+static NSString * const kLocalSkinsBookmarkKey = @"MLSkinManager.LocalSkinsBookmark";
 static NSString * const kAppliedPacksKey = @"MLSkinManager.AppliedPackIDs";
 static NSString * const kAppliedHistoryKey = @"MLSkinManager.AppliedHistory";
 
 @interface FolderBridge ()
 @property (nonatomic, strong, nullable) NSURL *activeScopedURL;
 @property (nonatomic, assign) BOOL isAccessingResource;
+@property (nonatomic, strong, nullable) NSURL *localSkinsScopedURL;
+@property (nonatomic, assign) BOOL isAccessingLocalSkins;
+@property (nonatomic, copy, nullable, readwrite) NSString *lastAccessNote;
 @end
 
 @implementation FolderBridge
@@ -17,25 +21,49 @@ static NSString * const kAppliedHistoryKey = @"MLSkinManager.AppliedHistory";
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         instance = [[FolderBridge alloc] init];
-        [instance restoreSavedBookmarkIfAvailable];
+        [instance restoreBookmarkKey:kBookmarkKey isLocalSkins:NO];
+        [instance restoreBookmarkKey:kLocalSkinsBookmarkKey isLocalSkins:YES];
     });
     return instance;
 }
 
 - (void)dealloc {
-    [self stopCurrentAccess];
+    [self stopAccessForLocalSkins:NO];
+    [self stopAccessForLocalSkins:YES];
 }
 
-- (void)stopCurrentAccess {
-    if (self.activeScopedURL && self.isAccessingResource) {
-        [self.activeScopedURL stopAccessingSecurityScopedResource];
+- (void)stopAccessForLocalSkins:(BOOL)isLocalSkins {
+    if (isLocalSkins) {
+        if (self.localSkinsScopedURL && self.isAccessingLocalSkins) {
+            [self.localSkinsScopedURL stopAccessingSecurityScopedResource];
+        }
+        self.localSkinsScopedURL = nil;
+        self.isAccessingLocalSkins = NO;
+    } else {
+        if (self.activeScopedURL && self.isAccessingResource) {
+            [self.activeScopedURL stopAccessingSecurityScopedResource];
+        }
+        self.activeScopedURL = nil;
+        self.isAccessingResource = NO;
     }
-    self.activeScopedURL = nil;
-    self.isAccessingResource = NO;
 }
 
-- (BOOL)restoreSavedBookmarkIfAvailable {
-    NSData *bookmark = [[NSUserDefaults standardUserDefaults] dataForKey:kBookmarkKey];
+- (nullable NSData *)createBookmarkForURL:(NSURL *)url error:(NSError * _Nullable * _Nullable)error {
+    NSData *bm = [url bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark
+                 includingResourceValuesForKeys:nil
+                                  relativeToURL:nil
+                                          error:error];
+    if (!bm) {
+        bm = [url bookmarkDataWithOptions:0
+           includingResourceValuesForKeys:nil
+                            relativeToURL:nil
+                                    error:error];
+    }
+    return bm;
+}
+
+- (BOOL)restoreBookmarkKey:(NSString *)key isLocalSkins:(BOOL)isLocalSkins {
+    NSData *bookmark = [[NSUserDefaults standardUserDefaults] dataForKey:key];
     if (!bookmark) return NO;
 
     BOOL stale = NO;
@@ -47,58 +75,114 @@ static NSString * const kAppliedHistoryKey = @"MLSkinManager.AppliedHistory";
                                              error:&err];
     if (!url || err) return NO;
 
-    [self stopCurrentAccess];
+    [self stopAccessForLocalSkins:isLocalSkins];
     BOOL started = [url startAccessingSecurityScopedResource];
-    self.activeScopedURL = url;
-    self.isAccessingResource = started;
+    if (isLocalSkins) {
+        self.localSkinsScopedURL = url;
+        self.isAccessingLocalSkins = started;
+    } else {
+        self.activeScopedURL = url;
+        self.isAccessingResource = started;
+    }
 
     if (stale) {
-        NSData *refreshed = [url bookmarkDataWithOptions:0
-                              includingResourceValuesForKeys:nil
-                                               relativeToURL:nil
-                                                       error:nil];
+        NSData *refreshed = [self createBookmarkForURL:url error:nil];
         if (refreshed) {
-            [[NSUserDefaults standardUserDefaults] setObject:refreshed forKey:kBookmarkKey];
+            [[NSUserDefaults standardUserDefaults] setObject:refreshed forKey:key];
         }
     }
-    return [[NSFileManager defaultManager] isWritableFileAtPath:url.path];
+    BOOL isDir = NO;
+    return ([[NSFileManager defaultManager] fileExistsAtPath:url.path isDirectory:&isDir] && isDir) || started;
 }
 
-- (BOOL)savePickedFolderURL:(NSURL *)folderURL error:(NSError * _Nullable * _Nullable)error {
-    if (!folderURL) return NO;
-    [self stopCurrentAccess];
+- (BOOL)saveFolderURL:(NSURL *)folderURL
+          bookmarkKey:(NSString *)key
+         isLocalSkins:(BOOL)isLocalSkins
+                error:(NSError * _Nullable * _Nullable)error {
+    if (!folderURL) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"MLSkinManager.FolderBridge"
+                                         code:99
+                                     userInfo:@{ NSLocalizedDescriptionKey: @"No folder URL returned by picker." }];
+        }
+        return NO;
+    }
+    [self stopAccessForLocalSkins:isLocalSkins];
+    if (!isLocalSkins) self.lastAccessNote = nil;
 
     BOOL started = [folderURL startAccessingSecurityScopedResource];
-    NSData *bookmark = [folderURL bookmarkDataWithOptions:0
-                           includingResourceValuesForKeys:nil
-                                            relativeToURL:nil
-                                                    error:error];
-    if (!bookmark) {
-        if (started) [folderURL stopAccessingSecurityScopedResource];
+    BOOL isDir = NO;
+    BOOL exists = folderURL.path.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:folderURL.path isDirectory:&isDir] && isDir;
+    if (!started && !exists) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"MLSkinManager.FolderBridge"
+                                         code:98
+                                     userInfo:@{ NSLocalizedDescriptionKey: @"Folder access was denied by iOS File Provider." }];
+        }
         return NO;
     }
 
-    [[NSUserDefaults standardUserDefaults] setObject:bookmark forKey:kBookmarkKey];
-    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSError *bmErr = nil;
+    NSData *bookmark = [self createBookmarkForURL:folderURL error:&bmErr];
+    if (bookmark) {
+        [[NSUserDefaults standardUserDefaults] setObject:bookmark forKey:key];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    } else if (!isLocalSkins) {
+        // File Provider / cross-app containers may reject persistent bookmarks while still allowing session access
+        self.lastAccessNote = bmErr.localizedDescription ?: @"Session access only";
+    }
 
-    self.activeScopedURL = folderURL;
-    self.isAccessingResource = started;
+    if (isLocalSkins) {
+        self.localSkinsScopedURL = folderURL;
+        self.isAccessingLocalSkins = started;
+    } else {
+        self.activeScopedURL = folderURL;
+        self.isAccessingResource = started;
+    }
     return YES;
 }
 
+- (BOOL)savePickedFolderURL:(NSURL *)folderURL error:(NSError * _Nullable * _Nullable)error {
+    return [self saveFolderURL:folderURL bookmarkKey:kBookmarkKey isLocalSkins:NO error:error];
+}
+
 - (void)clearSavedFolder {
-    [self stopCurrentAccess];
+    [self stopAccessForLocalSkins:NO];
+    self.lastAccessNote = nil;
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:kBookmarkKey];
+}
+
+- (nullable NSString *)localSkinsFolderPath {
+    if (!self.localSkinsScopedURL) {
+        [self restoreBookmarkKey:kLocalSkinsBookmarkKey isLocalSkins:YES];
+    }
+    return self.localSkinsScopedURL.path;
+}
+
+- (BOOL)saveLocalSkinsFolderURL:(NSURL *)folderURL error:(NSError * _Nullable * _Nullable)error {
+    return [self saveFolderURL:folderURL bookmarkKey:kLocalSkinsBookmarkKey isLocalSkins:YES error:error];
+}
+
+- (void)clearLocalSkinsFolder {
+    [self stopAccessForLocalSkins:YES];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kLocalSkinsBookmarkKey];
 }
 
 - (BOOL)hasTargetFolderAccess {
     if (!self.activeScopedURL) {
-        [self restoreSavedBookmarkIfAvailable];
+        [self restoreBookmarkKey:kBookmarkKey isLocalSkins:NO];
     }
     NSString *target = [self resolvedTargetAssetsPath];
-    if (!target) return NO;
-    return [[NSFileManager defaultManager] isWritableFileAtPath:target] ||
-           [[NSFileManager defaultManager] isWritableFileAtPath:self.activeScopedURL.path];
+    if (target.length == 0) return NO;
+    BOOL isDir = NO;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:target isDirectory:&isDir] && isDir) {
+        return YES;
+    }
+    if (self.activeScopedURL.path.length > 0 &&
+        [[NSFileManager defaultManager] fileExistsAtPath:self.activeScopedURL.path isDirectory:&isDir] && isDir) {
+        return YES;
+    }
+    return self.isAccessingResource;
 }
 
 - (nullable NSString *)pickedDisplayPath {
@@ -107,7 +191,7 @@ static NSString * const kAppliedHistoryKey = @"MLSkinManager.AppliedHistory";
 
 - (nullable NSString *)resolvedTargetAssetsPath {
     if (!self.activeScopedURL) {
-        [self restoreSavedBookmarkIfAvailable];
+        [self restoreBookmarkKey:kBookmarkKey isLocalSkins:NO];
     }
     NSString *basePath = self.activeScopedURL.path;
     if (basePath.length == 0) return nil;

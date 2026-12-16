@@ -4,6 +4,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface FolderBridge : NSObject
 
+@property (nonatomic, copy, nullable, readonly) NSString *lastAccessNote;
+
 + (instancetype)shared;
 
 - (BOOL)hasTargetFolderAccess;
@@ -12,6 +14,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)savePickedFolderURL:(NSURL *)folderURL error:(NSError * _Nullable * _Nullable)error;
 - (void)clearSavedFolder;
+
+- (nullable NSString *)localSkinsFolderPath;
+- (BOOL)saveLocalSkinsFolderURL:(NSURL *)folderURL error:(NSError * _Nullable * _Nullable)error;
+- (void)clearLocalSkinsFolder;
 
 - (BOOL)applyZipFileAtPath:(NSString *)zipPath
                  forPackID:(NSString *)packID

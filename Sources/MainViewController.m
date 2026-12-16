@@ -5,7 +5,8 @@
 
 typedef NS_ENUM(NSInteger, PickerKind) {
     PickerKindTargetFolder = 1,
-    PickerKindLocalZip = 2
+    PickerKindLocalZip = 2,
+    PickerKindLocalSkinsFolder = 3
 };
 
 @interface MainViewController () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate, UIDocumentPickerDelegate, NSURLSessionDownloadDelegate>
@@ -361,19 +362,50 @@ typedef NS_ENUM(NSInteger, PickerKind) {
 
 #pragma mark - Catalog Fetch
 
+- (NSArray<NSString *> *)localCatalogDirectories {
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (docs.length > 0) [dirs addObject:docs];
+    NSString *extra = [[FolderBridge shared] localSkinsFolderPath];
+    if (extra.length > 0) [dirs addObject:extra];
+    return dirs;
+}
+
+- (NSUInteger)loadLocalCatalogSynchronously {
+    NSDictionary<NSString *, NSArray<SkinPackItem *> *> *localGrouped = [PackCatalogService loadLocalCatalogFromDirectories:[self localCatalogDirectories]];
+    NSUInteger count = localGrouped[@"All"].count;
+    if (count > 0) {
+        self.groupedPacks = localGrouped;
+        [self reloadFilteredList];
+    }
+    return count;
+}
+
 - (void)fetchCatalog {
-    [self setStatus:@"Syncing packs from GitHub..." progress:0.2f];
+    NSUInteger localCount = [self loadLocalCatalogSynchronously];
+    if (localCount > 0) {
+        [self setStatus:[NSString stringWithFormat:@"Loaded %lu local packs (checking GitHub...)", (unsigned long)localCount] progress:0.3f];
+    } else {
+        [self setStatus:@"Syncing packs from GitHub..." progress:0.2f];
+    }
+
     __weak typeof(self) weakSelf = self;
     [PackCatalogService fetchCatalogWithCompletion:^(NSDictionary<NSString *,NSArray<SkinPackItem *> *> *grouped, NSString *tag, NSError *error) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) return;
-        if (error || !grouped) {
-            [self setStatus:[NSString stringWithFormat:@"GitHub sync failed: %@ (Local ZIP still works)", error.localizedDescription ?: @"unknown"] progress:0.0f];
+        NSUInteger remoteTotal = grouped[@"All"].count;
+        if (error || !grouped || remoteTotal == 0) {
+            NSUInteger fallbackLocal = [self loadLocalCatalogSynchronously];
+            if (fallbackLocal > 0) {
+                [self setStatus:[NSString stringWithFormat:@"Loaded %lu local packs (ZIP + PNG previews)", (unsigned long)fallbackLocal] progress:1.0f];
+            } else {
+                NSString *errMsg = error.localizedDescription ?: @"No release packs found";
+                [self setStatus:[NSString stringWithFormat:@"Catalog: %@ (use Local ZIP or Tools)", errMsg] progress:0.0f];
+            }
             return;
         }
         self.groupedPacks = grouped;
-        NSUInteger total = grouped[@"All"].count;
-        [self setStatus:[NSString stringWithFormat:@"Synced %lu packs (release %@)", (unsigned long)total, tag ?: @"latest"] progress:1.0f];
+        [self setStatus:[NSString stringWithFormat:@"Synced %lu packs (release %@)", (unsigned long)remoteTotal, tag ?: @"latest"] progress:1.0f];
         [self reloadFilteredList];
     }];
 }
@@ -401,7 +433,7 @@ typedef NS_ENUM(NSInteger, PickerKind) {
 
 - (void)onPickFolderTapped {
     self.activePickerKind = PickerKindTargetFolder;
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder]];
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
@@ -425,9 +457,21 @@ typedef NS_ENUM(NSInteger, PickerKind) {
     NSString *cacheText = [bridge cacheSizeFormatted];
     NSString *pathInfo = [bridge resolvedTargetAssetsPath] ?: @"Not linked";
 
+    NSString *localPacksInfo = [bridge localSkinsFolderPath] ?: @"App Documents only";
+
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Folder & Cache"
-                                                                   message:[NSString stringWithFormat:@"Target: %@\nTemp cache: %@", pathInfo, cacheText]
+                                                                   message:[NSString stringWithFormat:@"Target: %@\nLocal packs: %@\nRepo: %@\nTemp cache: %@", pathInfo, localPacksInfo, [PackCatalogService currentRepoSlug], cacheText]
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Link Local Skins Folder (ZIP + PNG)" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        self.activePickerKind = PickerKindLocalSkinsFolder;
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
+        picker.delegate = self;
+        picker.allowsMultipleSelection = NO;
+        [self presentViewController:picker animated:YES completion:nil];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Change Catalog Repo" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        [self promptCatalogRepoChange];
+    }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Clear Temp ZIP Cache" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
         [bridge clearStagingCache];
         [self setStatus:@"Temp cache cleared." progress:0.0f];
@@ -456,6 +500,11 @@ typedef NS_ENUM(NSInteger, PickerKind) {
 
     NSURL *url = [NSURL URLWithString:self.selectedPack.zipURL];
     if (!url) return;
+
+    if (url.isFileURL) {
+        [self applyLocalZipAtPath:url.path packID:self.selectedPack.packID displayName:self.selectedPack.displayName];
+        return;
+    }
 
     // Check if already cached in staging
     NSString *cachedZip = [[[FolderBridge shared] stagingDirectoryPath] stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.zip", self.selectedPack.packID]];
@@ -528,24 +577,72 @@ typedef NS_ENUM(NSInteger, PickerKind) {
     });
 }
 
+- (void)promptCatalogRepoChange {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Catalog GitHub Repo"
+                                                                message:@"Enter owner/repo with a GitHub Release containing .zip skin packs (or leave empty for default):"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField * _Nonnull tf) {
+        tf.text = [PackCatalogService currentRepoSlug];
+        tf.placeholder = @"owner/repo";
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Save & Sync" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        NSString *val = ac.textFields.firstObject.text ?: @"";
+        [PackCatalogService setCurrentRepoSlug:val];
+        [self fetchCatalog];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 #pragma mark - UIDocumentPickerDelegate
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    if (self.activePickerKind == PickerKindTargetFolder) {
+        [self setStatus:@"Folder picker cancelled (open inside target folder, then tap Open)" progress:0.0f];
+    }
+}
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *picked = urls.firstObject;
-    if (!picked) return;
+    if (!picked) {
+        [self setStatus:@"Picker returned no URL" progress:0.0f];
+        return;
+    }
 
     if (self.activePickerKind == PickerKindTargetFolder) {
         NSError *err = nil;
-        if ([[FolderBridge shared] savePickedFolderURL:picked error:&err]) {
-            [self refreshFolderBadge];
-            [self setStatus:[NSString stringWithFormat:@"Linked: %@", [[FolderBridge shared] resolvedTargetAssetsPath]] progress:1.0f];
+        BOOL saved = [[FolderBridge shared] savePickedFolderURL:picked error:&err];
+        [self refreshFolderBadge];
+        if (saved && [[FolderBridge shared] hasTargetFolderAccess]) {
+            NSString *resolved = [[FolderBridge shared] resolvedTargetAssetsPath] ?: picked.path;
+            NSString *note = [[FolderBridge shared] lastAccessNote];
+            if (note.length > 0) {
+                [self setStatus:[NSString stringWithFormat:@"Linked (%@): %@", note, resolved.lastPathComponent] progress:1.0f];
+            } else {
+                [self setStatus:[NSString stringWithFormat:@"Linked: %@", resolved] progress:1.0f];
+            }
         } else {
-            [self showAlertTitle:@"Folder Access Error" message:err.localizedDescription ?: @"Could not save bookmark for selected folder."];
+            NSString *msg = err.localizedDescription ?: @"Could not access selected folder.";
+            [self setStatus:[NSString stringWithFormat:@"Link failed: %@", msg] progress:0.0f];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self showAlertTitle:@"Folder Access Error" message:msg];
+            });
         }
     } else if (self.activePickerKind == PickerKindLocalZip) {
         NSString *fname = picked.lastPathComponent;
         NSString *packID = [fname stringByDeletingPathExtension];
         [self applyLocalZipAtPath:picked.path packID:packID displayName:packID];
+    } else if (self.activePickerKind == PickerKindLocalSkinsFolder) {
+        NSError *err = nil;
+        if ([[FolderBridge shared] saveLocalSkinsFolderURL:picked error:&err]) {
+            NSUInteger count = [self loadLocalCatalogSynchronously];
+            [self setStatus:[NSString stringWithFormat:@"Local folder linked: %lu packs loaded", (unsigned long)count] progress:1.0f];
+        } else {
+            NSString *msg = err.localizedDescription ?: @"Could not open local skins folder.";
+            [self setStatus:[NSString stringWithFormat:@"Local folder failed: %@", msg] progress:0.0f];
+        }
     }
 }
 
@@ -695,6 +792,17 @@ didFinishDownloadingToURL:(NSURL *)location {
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) {
         completion(nil);
+        return;
+    }
+    if (url.isFileURL) {
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            NSData *data = [NSData dataWithContentsOfURL:url];
+            UIImage *img = data ? [UIImage imageWithData:data] : nil;
+            if (img) [self.imageCache setObject:img forKey:urlStr];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(img);
+            });
+        });
         return;
     }
     [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
